@@ -271,12 +271,20 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         val driver = drivers.indexOf(Gpu.DriverMode.current(a)).coerceAtLeast(0)
         add(Section(
             header = text(R.string.settings_advanced_graphics),
-            items = listOf(
+            items = listOfNotNull(
                 ChoiceItem(
                     text(R.string.settings_gpu_driver), text(drivers[driver].label),
                     { drivers.map { Option(text(it.label)) } }, driver,
                     keywords = "gpu driver vulkan adreno mali mesa turnip panvk 骁龙 显卡 驱动",
                 ) { drivers[it].save(a); a.changed() },
+                // SM8635/Adreno 735: which driver Auto tries first is a switch,
+                // not a hardcoded verdict (unproven either way upstream).
+                if (!Gpu.isSm8635()) null else ChoiceItem(
+                    text(R.string.settings_turnip_soc), text(Gpu.TurnipSocPref.current(a).label),
+                    { Gpu.TurnipSocPref.entries.map { Option(text(it.label)) } },
+                    Gpu.TurnipSocPref.current(a).ordinal,
+                    keywords = "sm8635 adreno 735 turnip system driver auto 骁龙 显卡 驱动 自动",
+                ) { Gpu.TurnipSocPref.entries[it].save(a); a.changed() },
             ),
         ))
         if (!Gpu.carriesTurnip(a)) return

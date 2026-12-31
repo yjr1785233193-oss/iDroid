@@ -96,10 +96,48 @@ final class Gpu {
         }
     }
 
-    private static boolean prefersTurnipSoc() {
+    /**
+     * AUTO driver-order preference for SoCs whose system-driver quality is
+     * unproven. SM8635 (Adreno 735, iQOO Pad2) sits between the 740 (forced
+     * Turnip) and 750 (system driver) with no upstream verdict, so the choice
+     * is the user's switch, not a hardcoded conclusion: AUTO keeps the
+     * current behaviour (system first, Turnip fallback, last-good remembered),
+     * TURNIP/SYSTEM pin which driver AUTO tries first. The explicit
+     * DriverMode choice in Settings still wins over this preference.
+     */
+    enum TurnipSocPref {
+        AUTO(R.string.settings_turnip_soc_auto),
+        TURNIP(R.string.settings_turnip_soc_turnip),
+        SYSTEM(R.string.settings_turnip_soc_system);
+
+        private static final String PREF = "turnip_soc_pref";
+        final int label;
+
+        TurnipSocPref(int label) { this.label = label; }
+
+        static TurnipSocPref current(Context c) {
+            String saved = WatchSettings.string(c, PREF, AUTO.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    static boolean isSm8635() {
+        return android.os.Build.VERSION.SDK_INT >= 31
+                && "SM8635".equalsIgnoreCase(android.os.Build.SOC_MODEL);
+    }
+
+    private static boolean prefersTurnipSoc(Context c) {
         if (android.os.Build.VERSION.SDK_INT < 31) return false;
         String soc = android.os.Build.SOC_MODEL;
-        return "SM6475".equalsIgnoreCase(soc);
+        if ("SM6475".equalsIgnoreCase(soc)) return true;
+        if ("SM8635".equalsIgnoreCase(soc))
+            return c != null && TurnipSocPref.current(c) == TurnipSocPref.TURNIP;
+        return false;
     }
 
     /**
@@ -596,7 +634,7 @@ final class Gpu {
         if (includePanvk(hasDriver(c, Driver.PANVK), hasMaliKbase(), pref))
             available.add(Driver.PANVK);
         boolean preferTurnip = available.contains(Driver.TURNIP)
-                && preferTurnip(home, saved, currentStamp, policy.device, prefersTurnipSoc());
+                && preferTurnip(home, saved, currentStamp, policy.device, prefersTurnipSoc(c));
         return orderDrivers(available, pref, preferTurnip, saved, currentStamp);
     }
 
@@ -641,7 +679,7 @@ final class Gpu {
     }
 
     static boolean preferTurnip(File home, String stamp, Device device) {
-        return preferTurnip(home, stamp, device, prefersTurnipSoc());
+        return preferTurnip(home, stamp, device, prefersTurnipSoc(null));
     }
 
     static boolean preferTurnip(File home, String stamp, Device device, boolean preferSoc) {
@@ -943,7 +981,8 @@ final class Gpu {
                 ? capsAutoRefreshTo60(device, a, Setup.totalMemory(c),
                         defaultDisplayShortSide(c), DeviceTier.isMidLowCpu())
                 : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false);
-        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, cap60);
+        boolean force144 = !cap60 && RefreshMode.current(c, device, false) == RefreshMode.HZ144;
+        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, cap60, force144);
         boolean externalTv = device == Device.TV && ExternalDisplay.pickDisplay(c) != null;
         int limit = device == Device.VISION ? 60 : RefreshMode.current(c, device, externalTv).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
@@ -958,6 +997,10 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        // Opt-in (e.g. iQOO Pad2 144 Hz panel): actively request a >120 Hz mode
+        // instead of waiting for the active mode to already be above 120 Hz.
+        // Default stays AUTO; see allowedRate's forceHigh handling.
+        HZ144(R.string.settings_refresh_144, R.string.settings_refresh_144_detail, 144),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
@@ -1007,7 +1050,8 @@ final class Gpu {
     static int limitedRate(Context c) {
         int limit = RefreshMode.current(c).hz;
         if (limit <= 0) return 0;
-        float rate = Math.min(limit, allowedRate(c, false));
+        float rate = Math.min(limit, allowedRate(c, Device.current(c), false,
+                RefreshMode.current(c) == RefreshMode.HZ144));
         return rate >= 10 ? Math.round(rate) : 0;
     }
 
@@ -1021,10 +1065,16 @@ final class Gpu {
      * while idle 60 Hz modes still allow 120 Hz. 0 with no display.
      */
     static float allowedRate(Context c, boolean saver) {
-        return allowedRate(c, Device.current(c), saver);
+        // The 144 Hz opt-in never overrides battery saver.
+        return allowedRate(c, Device.current(c), saver,
+                !saver && RefreshMode.current(c) == RefreshMode.HZ144);
     }
 
     private static float allowedRate(Context c, Device device, boolean saver) {
+        return allowedRate(c, device, saver, false);
+    }
+
+    private static float allowedRate(Context c, Device device, boolean saver, boolean forceHigh) {
         Display d = device == Device.MAC || device == Device.TV ? ExternalDisplay.pickDisplay(c) : null;
         boolean external = d != null;
         if (d == null) {
@@ -1050,7 +1100,13 @@ final class Gpu {
         // Vendor per-app policies can advertise 144/165 Hz modes and peak_refresh_rate
         // while keeping this app capped at 120 Hz; match the active mode unless it is
         // already above 120 Hz, without letting an idle 60 Hz mode clamp 120 Hz panels.
-        if (allowed > 121f) allowed = Math.min(allowed, Math.max(120f, active));
+        // forceHigh is the user's explicit 144 Hz opt-in: trust the advertised mode
+        // (still bounded by peak_refresh_rate above) and let PanelView actively
+        // request it via preferredDisplayModeId; if the vendor cap holds anyway,
+        // the panel simply stays at 120 Hz and frames repeat evenly at 144 pacing
+        // only until the user switches back to Auto.
+        if (allowed > 121f && !forceHigh) allowed = Math.min(allowed, Math.max(120f, active));
+        if (forceHigh) allowed = Math.min(allowed, 144f);
         return allowed;
     }
 

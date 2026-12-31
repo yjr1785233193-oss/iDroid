@@ -43,9 +43,8 @@ inline void end() {
 }
 
 inline bool choose(const cpu_topo::Info& info, const cpu_set_t& allowed, cpu_set_t* fast) {
-  if (!info.heterogeneous) return false;
-  CPU_AND(fast, &allowed, &info.p_mask);
-  return CPU_COUNT(fast) >= 2 && !CPU_EQUAL(fast, &allowed);
+  // Prime-aware foreground mask (prime + one P fallback on 3-cluster SoCs).
+  return cpu_topo::choose_foreground(info, allowed, fast);
 }
 
 // The leader's stored mask can still contain a temporarily inactive CPU

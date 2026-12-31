@@ -258,6 +258,37 @@ int main() {
               has_exact_cpus(r431.p_mask, {4, 5, 6, 7}),
           "3-cluster 4+3+1 -> 4 P / 4 E");
 
+    // SM8635 (iQOO Pad2): 3x A520 + 4x A720 + 1x X4. P mask keeps all five
+    // fast cores for the guest; prime_mask isolates the lone X4, and the
+    // foreground mask narrows to X4 + one A720 fallback.
+    const cpu_topo::Policy p_sm8635[] = {
+        make_policy(2000000, "0-2"),
+        make_policy(2800000, "3-6"),
+        make_policy(3000000, "7"),
+    };
+    const cpu_topo::Info r_sm = cpu_topo::classify(8, p_sm8635, 3);
+    check(r_sm.heterogeneous && r_sm.p_cpus == 5 && r_sm.e_cpus == 3 &&
+              r_sm.prime_cpus == 1 && has_exact_cpus(r_sm.prime_mask, {7}) &&
+              has_exact_cpus(r_sm.p_mask, {3, 4, 5, 6, 7}),
+          "SM8635 3+4+1 -> 5 P / 3 E, prime is the lone X4");
+    cpu_set_t fg{};
+    check(cpu_topo::choose_foreground(r_sm, r_sm.all_mask, &fg) &&
+              has_exact_cpus(fg, {3, 7}),
+          "SM8635 foreground mask is prime + one A720 fallback");
+    cpu_set_t no_prime = r_sm.all_mask;
+    CPU_CLR(7, &no_prime);
+    check(cpu_topo::choose_foreground(r_sm, no_prime, &fg) &&
+              has_exact_cpus(fg, {3, 4, 5, 6}),
+          "SM8635 foreground falls back to all P cores without prime");
+    // 2-cluster SoC: fastest cluster == whole P mask, so no prime is reported.
+    const cpu_topo::Policy p_2cl[] = {
+        make_policy(1800000, "0-3"),
+        make_policy(2800000, "4-7"),
+    };
+    const cpu_topo::Info r_2cl = cpu_topo::classify(8, p_2cl, 2);
+    check(r_2cl.prime_cpus == 0 && CPU_COUNT(&r_2cl.prime_mask) == 0,
+          "2-cluster SoC reports no prime cluster");
+
     // 3-cluster with hotplugged-offline prime core (policy7 vanished, online 0-6)
     const cpu_set_t online_0_6 = make_mask("0-6");
     const cpu_topo::Info r431_off = cpu_topo::classify(8, p431, 2, &online_0_6);

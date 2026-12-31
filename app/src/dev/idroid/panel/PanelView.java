@@ -462,6 +462,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 Settings.Global.getUriFor("low_power"), false, saverObserver);
         refreshDesktop();
         if (requestedHz > 0) applyRateNow();
+        else if (Gpu.RefreshMode.current(getContext()) == Gpu.RefreshMode.HZ144)
+            applyRate(144);  // ask the panel for 144 Hz up front, before the guest boots
     }
 
     @Override
