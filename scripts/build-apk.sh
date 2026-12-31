@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds the Android app (app/) into build/apk/idroid.apk. The app's own code and resources are
@@ -8,6 +8,7 @@
 # from, and iOS's files as assets. Debuggable, so that run-as can put the firmware into its
 # data directory.
 set -e
+trap 'echo "::error::build-apk.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
 O=build/apk
@@ -232,13 +233,13 @@ KS=build/debug.keystore
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
 # Both names of the SDK's path: Gradle refuses two that differ.
-ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew :app:assembleRelease :app:hostClasses
+ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew :app:assembleRelease :app:hostClasses 2>&1 | tee /tmp/gradle.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^e: |error:|FAILED|What went wrong" -A3 /tmp/gradle.log | head -40 | while IFS= read -r l; do echo "::error::gradle: $l"; done; exit 1; }
 APK=build/gradle/app/outputs/apk/release/app-release.apk
 # Gradle leaves out assets by their names (ignoreAssetsPattern in app/build.gradle.kts), without
 # a word: all that was prepared is in the package.
 unzip -Z1 "$APK" > "$O/packed.txt"
 MISSING="$(cd "$O" && find lib assets -type f ! -name .DS_Store | grep -vxF -f packed.txt || true)"
-[ -z "$MISSING" ] || { echo "build-apk.sh: missing from the package:" $MISSING >&2; exit 1; }
+[ -z "$MISSING" ] || { echo "::error::missing from package: $MISSING" >&2; exit 1; }
 # The SDK's dexdump reads the dex back; Windows ships it as dexdump.exe, which `-x` does not
 # accept, so the leak check below would silently not run there.
 DEXDUMP=
