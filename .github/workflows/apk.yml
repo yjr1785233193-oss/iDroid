@@ -78,49 +78,53 @@ jobs:
           lookup-only: true
 
   ios:
+    # Linux reroute (fork): Mac runners queue-cancel; guest parts are taken
+    # unchanged from the official beta APK instead of built with Xcode.
+    # Custom patches do not touch guest/, so this is equivalent.
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Xcode
+      - name: Guest parts from official beta APK
         run: |
-          DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
-
-      # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
-      # themselves as well, so that a change to guest/ does not build them again.
-      - uses: actions/cache@v6
-        id: bundle
-        with:
-          path: |
-            build/gpu/bundle/reims-graphics.bundle
-            build/gpu/bundle-watch/reims-graphics.bundle
-            build/gpu/bundle-mac/reims-graphics.bundle
-          key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
-
-      - name: Guest hooks, unified daemon, camera provider, mirroring encoder, speaker driver, and helpers
-        run: |
-          scripts/build-camera.sh
-          scripts/build-airplay.sh
-          scripts/build-audio.sh
-          scripts/build-gamepad.sh
-          scripts/build-installer.sh
-          scripts/build-dns.sh
-          scripts/build-location.sh
-          scripts/build-hooks.sh
-          scripts/build-daemon.sh
-      - name: CarPlay display encoder tests
-        run: scripts/test-ftvc.sh
-      - name: Metal bundles
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          scripts/gpu-sources.sh reims-vgpu
-          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
-
-      # One archive, which keeps the files' modes as they are: an artifact's files lose them.
+          set -euo pipefail
+          curl -fL --retry 3 -o /tmp/iDroid-beta.apk \
+            https://github.com/tiann/iDroid/releases/download/beta/iDroid-beta.apk
+          rm -rf /tmp/apk && mkdir -p /tmp/apk
+          unzip -q /tmp/iDroid-beta.apk 'assets/*' -d /tmp/apk
+          A=/tmp/apk/assets
+          # Reverse of scripts/build-apk.sh asset mapping.
+          mkdir -p build/camera build/guest-airplay build/guest-audio build/guest-audio-mac \
+            build/guest-gamepad build/guest-installer build/guest-dns build/guest-location \
+            build/guest-hooks/ios build/guest-hooks/tvos build/guest-daemon \
+            build/guest-stopwatch/native-clock-phone build/guest-stopwatch/native-clock-watch \
+            build/gpu/bundle build/gpu/bundle-watch build/gpu/bundle-mac
+          cp "$A/camera/ISP.mediacapture" build/camera/
+          cp "$A/daemons/idroid-camera-zoom.dylib" build/camera/
+          cp "$A/airplay/H264H7.videoencoder" build/guest-airplay/
+          cp -R "$A/audio/iDroidAudio.driver" build/guest-audio/
+          cp -R "$A/audio-mac/iDroidAudio.driver" build/guest-audio-mac/
+          cp -R "$A/gamepad/GamepadOutput.plugin" build/guest-gamepad/
+          for f in idroid-map-snapshot.dylib idroid-sensors.dylib idroid-airdrop.dylib idroid-status-bar.dylib; do
+            cp "$A/daemons/$f" build/guest-installer/
+          done
+          cp "$A/daemons-mac/idroid-mac-input" build/guest-installer/
+          mkdir -p build/guest-installer/share
+          cp -R "$A/share/Payload" build/guest-installer/share/
+          cp "$A/daemons-mac/idroid-dns" build/guest-dns/idroid-dns-mac
+          cp "$A/daemons-mac/idroid-location" build/guest-location/idroid-location-mac
+          cp "$A/hooks-ios/launchdhook-idroid.dylib" "$A/hooks-ios/SystemHook-idroid.dylib" build/guest-hooks/ios/
+          cp "$A/hooks-tvos/launchdhook-idroid.dylib" "$A/hooks-tvos/SystemHook-idroid.dylib" build/guest-hooks/tvos/
+          cp "$A/daemons/idroid-daemon" build/guest-daemon/
+          cp "$A/daemons-tv/idroid-daemon" build/guest-daemon/idroid-daemon-tvos
+          cp "$A/native-clock-phone/idroid-stopwatch.dylib" build/guest-stopwatch/native-clock-phone/
+          cp "$A/native-clock-watch/idroid-stopwatch.dylib" build/guest-stopwatch/native-clock-watch/
+          cp -R "$A/gpu/reims-graphics.bundle" build/gpu/bundle/
+          cp -R "$A/gpu-watch/reims-graphics.bundle" build/gpu/bundle-watch/
+          cp -R "$A/gpu-mac/reims-graphics.bundle" build/gpu/bundle-mac/
+          find build -type f | sort
       - name: Pack
         run: |
           mkdir -p build/ios

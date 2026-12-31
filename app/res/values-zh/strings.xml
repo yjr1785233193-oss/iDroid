@@ -294,6 +294,8 @@
     <string name="settings_refresh">刷新率</string>
     <string name="settings_refresh_auto">自动</string>
     <string name="settings_refresh_auto_detail">按此屏幕的刷新率绘制</string>
+    <string name="settings_refresh_144">144 Hz</string>
+    <string name="settings_refresh_144_detail">主动请求 144Hz 模式；更耗电，若系统把本应用限在 120Hz 可能顿帧</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_60_detail">画面更平稳，也更省电</string>
     <string name="settings_refresh_30">30 Hz（低配设备）</string>
@@ -303,6 +305,10 @@
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">系统驱动</string>
+    <string name="settings_turnip_soc">自动驱动顺序 (SM8635)</string>
+    <string name="settings_turnip_soc_auto">自动（系统驱动优先）</string>
+    <string name="settings_turnip_soc_turnip">Turnip 优先</string>
+    <string name="settings_turnip_soc_system">系统驱动优先</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>
     <string name="settings_turnip_ubwc_hint">启用 UBWC 和标志提示</string>

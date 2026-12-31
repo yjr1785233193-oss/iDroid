@@ -23,10 +23,15 @@ struct Info {
   int total = 1;
   int p_cpus = 1;
   int e_cpus = 0;
+  // Prime (fastest) cluster, a subset of p_mask, on 3+-cluster SoCs such as
+  // SM8635 (1x X4 + 4x A720 + 3x A520). Guest-visible perflevels stay at two;
+  // prime_mask is only for host-side foreground placement.
+  int prime_cpus = 0;
   bool heterogeneous = false;
   cpu_set_t all_mask;
   cpu_set_t p_mask;
   cpu_set_t e_mask;
+  cpu_set_t prime_mask;
 };
 
 struct Policy {
@@ -122,6 +127,7 @@ inline Info classify(int ncpu, const Policy* policies, int npol, const cpu_set_t
   CPU_ZERO(&out.all_mask);
   CPU_ZERO(&out.p_mask);
   CPU_ZERO(&out.e_mask);
+  CPU_ZERO(&out.prime_mask);
   for (int i = 0; i < ncpu; ++i) CPU_SET(i, &out.all_mask);
 
   if (!policies || npol <= 0) return out;
@@ -162,14 +168,22 @@ inline Info classify(int ncpu, const Policy* policies, int npol, const cpu_set_t
     // all faster clusters are performance cores.
     bool is_e =
         static_cast<uint64_t>(policies[i].max_khz - min_khz) * 20 <= static_cast<uint64_t>(min_khz);
+    // Fastest cluster(s) (within 5% of max_khz) are prime cores, provided they
+    // are not also the efficiency cluster (checked again below once the full
+    // P mask is known: prime must leave at least one non-prime P core).
+    bool is_prime = !is_e &&
+        static_cast<uint64_t>(max_khz - policies[i].max_khz) * 20 <=
+            static_cast<uint64_t>(max_khz);
     for (int c = 0; c < ncpu; ++c) {
       if (!CPU_ISSET(c, &policies[i].mask)) continue;
       if (CPU_ISSET(c, &seen)) overlap = true;
       CPU_SET(c, &seen);
-      if (is_e)
+      if (is_e) {
         CPU_SET(c, &out.e_mask);
-      else
+      } else {
         CPU_SET(c, &out.p_mask);
+        if (is_prime) CPU_SET(c, &out.prime_mask);
+      }
     }
   }
 
@@ -196,9 +210,19 @@ inline Info classify(int ncpu, const Policy* policies, int npol, const cpu_set_t
     out.p_cpus = pc;
     out.e_cpus = ec;
     out.heterogeneous = true;
+    // A prime cluster only counts when a slower P cluster remains beside it;
+    // otherwise (2-cluster SoC) prime == p_mask and adds no information.
+    const int prime = CPU_COUNT(&out.prime_mask);
+    if (prime > 0 && prime < pc) {
+      out.prime_cpus = prime;
+    } else {
+      CPU_ZERO(&out.prime_mask);
+      out.prime_cpus = 0;
+    }
   } else {
     CPU_ZERO(&out.p_mask);
     CPU_ZERO(&out.e_mask);
+    CPU_ZERO(&out.prime_mask);
   }
   return out;
 }
@@ -287,7 +311,8 @@ inline void init() {
 
   g_info = classify(ncpu, policies, npol, online_count > 0 ? &online_mask : nullptr);
   if (g_info.heterogeneous) {
-    logf("ikernel: cpu_topo: %d CPUs (%d P, %d E)", g_info.total, g_info.p_cpus, g_info.e_cpus);
+    logf("ikernel: cpu_topo: %d CPUs (%d P incl. %d prime, %d E)", g_info.total,
+         g_info.p_cpus, g_info.prime_cpus, g_info.e_cpus);
   } else {
     logf("ikernel: cpu_topo: %d CPUs (homogeneous)", g_info.total);
   }
@@ -296,6 +321,36 @@ inline void init() {
 inline const Info& info() {
   if (!g_initialized) init();
   return g_info;
+}
+
+// Foreground placement mask: the prime cluster plus one non-prime P core as a
+// fallback/migration partner, intersected with `allowed`. Narrowing a
+// single-threaded foreground main thread to prime+1 keeps it on the fastest
+// core (e.g. SM8635's lone X4) instead of letting the scheduler park it on a
+// slower A720, while never pinning to a single CPU. Without a prime cluster
+// this is the whole allowed P mask, as before. Returns false when no useful
+// narrowing exists (>= 2 CPUs and a strict subset of `allowed` required).
+inline bool choose_foreground(const Info& info, const cpu_set_t& allowed, cpu_set_t* fast) {
+  if (!info.heterogeneous) return false;
+  cpu_set_t p_allowed;
+  CPU_AND(&p_allowed, &allowed, &info.p_mask);
+  if (CPU_COUNT(&p_allowed) < 2 || CPU_EQUAL(&p_allowed, &allowed)) return false;
+  *fast = p_allowed;
+  if (info.prime_cpus > 0) {
+    cpu_set_t prime_allowed;
+    CPU_AND(&prime_allowed, &allowed, &info.prime_mask);
+    if (CPU_COUNT(&prime_allowed) > 0) {
+      cpu_set_t narrowed = prime_allowed;
+      for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (CPU_ISSET(c, &p_allowed) && !CPU_ISSET(c, &info.prime_mask)) {
+          CPU_SET(c, &narrowed);
+          break;
+        }
+      }
+      if (CPU_COUNT(&narrowed) >= 2) *fast = narrowed;
+    }
+  }
+  return true;
 }
 
 // Maximum thread parallelism for BSDTHREAD_CTL_QOS_MAX_PARALLELISM (cmd 0x800).

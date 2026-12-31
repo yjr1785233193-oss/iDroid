@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds the Android app (app/) into build/apk/idroid.apk. The app's own code and resources are
@@ -8,6 +8,7 @@
 # from, and iOS's files as assets. Debuggable, so that run-as can put the firmware into its
 # data directory.
 set -e
+trap 'echo "::error::build-apk.sh failed at line $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
 O=build/apk
@@ -17,11 +18,11 @@ O=build/apk
 # VERSION_CODE give them.
 if [ -z "$VERSION_NAME" ]; then
   VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
-  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
+  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "::error::build-apk.sh: no git tag: version $VERSION_NAME"; }
 fi
 if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)" || VERSION_CODE=
-  [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
+  [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "::error::build-apk.sh: no git history: version code 1"; }
 fi
 rm -rf "$O" && mkdir -p "$O/assets"
 printf 'name=%s\ncode=%s\n' "$VERSION_NAME" "$VERSION_CODE" > "$O/version.properties"
@@ -73,10 +74,10 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
   if [ -f build/gpu/driver/libidroid_vulkan.so ]; then
     cp build/gpu/driver/*.so "$O/lib/arm64-v8a/"
   else
-    echo "build-apk.sh: no build/gpu/driver: no Vulkan adapter or bundled Mesa driver"
+    echo "::error::build-apk.sh: no build/gpu/driver: no Vulkan adapter or bundled Mesa driver"
   fi
 else
-  echo "build-apk.sh: no build/gpu: the app will draw on the CPU, where that is chosen"
+  echo "::error::build-apk.sh: no build/gpu: the app will draw on the CPU, where that is chosen"
 fi
 # The firmware's preparation on the device (tools/fwprep, Go with cgo for LZFSE): what the
 # app's first-run guide runs after the download (app/src/.../FirmwareInstall.java).
@@ -104,12 +105,12 @@ if command -v go >/dev/null; then
     done
   } > "$O/assets/NOTICES.txt"
 else
-  echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
+  echo "::error::build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
 fi
 # The GPU host library statically links third-party components (jemalloc).
 if [ -f "$O/lib/arm64-v8a/libreims_vgpu.so" ]; then
   if [ ! -s build/gpu/host/LICENSES.txt ]; then
-    echo "build-apk.sh: missing build/gpu/host/LICENSES.txt (rebuild with scripts/build-gpu.sh lib host)" >&2
+    echo "::error::build-apk.sh: missing build/gpu/host/LICENSES.txt (rebuild with scripts/build-gpu.sh lib host)" >&2
     exit 1
   fi
   mkdir -p "$O/assets"
@@ -128,14 +129,14 @@ if [ -f build/camera/ISP.mediacapture ]; then
   mkdir -p "$O/assets/camera"
   cp build/camera/ISP.mediacapture "$O/assets/camera/"
 else
-  echo "build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
+  echo "::error::build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
 fi
 # The screen mirroring encoder (scripts/build-airplay.sh), put into the root at every boot as well.
 if [ -f build/guest-airplay/H264H7.videoencoder ]; then
   mkdir -p "$O/assets/airplay"
   cp build/guest-airplay/H264H7.videoencoder "$O/assets/airplay/"
 else
-  echo "build-apk.sh: no build/guest-airplay: iOS cannot mirror its screen to an AirPlay receiver"
+  echo "::error::build-apk.sh: no build/guest-airplay: iOS cannot mirror its screen to an AirPlay receiver"
 fi
 # The speaker's driver (scripts/build-audio.sh), which the app puts into the root at every boot
 # (app/src/.../GuestFiles.java).
@@ -143,7 +144,7 @@ if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
   mkdir -p "$O/assets/audio"
   cp -R build/guest-audio/iDroidAudio.driver "$O/assets/audio/"
 else
-  echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
+  echo "::error::build-apk.sh: no build/guest-audio: iOS will have no sound device"
 fi
 if [ -f build/guest-gamepad/GamepadOutput.plugin/GamepadOutput ] &&
    [ -f build/guest-gamepad/GamepadOutput.plugin/Info.plist ]; then
@@ -152,13 +153,13 @@ if [ -f build/guest-gamepad/GamepadOutput.plugin/GamepadOutput ] &&
 
 else
   # The release workflow treats this prefix as an error; local partial builds may continue.
-  echo "build-apk.sh: no complete gamepad plug-in; run scripts/build-gamepad.sh for controller feedback"
+  echo "::error::build-apk.sh: no complete gamepad plug-in; run scripts/build-gamepad.sh for controller feedback"
 fi
 if [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
   mkdir -p "$O/assets/audio-mac"
   cp -R build/guest-audio-mac/iDroidAudio.driver "$O/assets/audio-mac/"
 else
-  echo "build-apk.sh: no build/guest-audio-mac: macOS will have no sound device"
+  echo "::error::build-apk.sh: no build/guest-audio-mac: macOS will have no sound device"
 fi
 # GuestFiles installs the unified daemon, helper dylibs in /usr/libexec, and hooks in /usr/lib.
 mkdir -p "$O/assets/daemons"
@@ -170,14 +171,14 @@ for daemon in build/guest-daemon/idroid-daemon \
   if [ -f "$daemon" ]; then
     cp "$daemon" "$O/assets/daemons/"
   else
-    echo "build-apk.sh: no $daemon"
+    echo "::error::build-apk.sh: no $daemon"
   fi
 done
 if [ -f build/guest-daemon/idroid-daemon-tvos ]; then
   mkdir -p "$O/assets/daemons-tv"
   cp build/guest-daemon/idroid-daemon-tvos "$O/assets/daemons-tv/idroid-daemon"
 else
-  echo "build-apk.sh: no build/guest-daemon/idroid-daemon-tvos"
+  echo "::error::build-apk.sh: no build/guest-daemon/idroid-daemon-tvos"
 fi
 for platform in ios tvos; do
   if [ -f "build/guest-hooks/$platform/launchdhook-idroid.dylib" ] &&
@@ -186,7 +187,7 @@ for platform in ios tvos; do
     cp "build/guest-hooks/$platform/launchdhook-idroid.dylib" \
        "build/guest-hooks/$platform/SystemHook-idroid.dylib" "$O/assets/hooks-$platform/"
   else
-    echo "build-apk.sh: no build/guest-hooks/$platform"
+    echo "::error::build-apk.sh: no build/guest-hooks/$platform"
   fi
 done
 clock=build/guest-stopwatch
@@ -197,23 +198,23 @@ if [ -s "$clock/native-clock-phone/idroid-stopwatch.dylib" ] &&
     cp "$clock/native-clock-$side/idroid-stopwatch.dylib" "$O/assets/native-clock-$side/"
   done
 else
-  echo "build-apk.sh: no complete stopwatch pair; run scripts/build-installer.sh for companion sync"
+  echo "::error::build-apk.sh: no complete stopwatch pair; run scripts/build-installer.sh for companion sync"
 fi
 mkdir -p "$O/assets/daemons-mac"
 if [ -f build/guest-dns/idroid-dns-mac ]; then
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
 else
-  echo "build-apk.sh: no build/guest-dns/idroid-dns-mac"
+  echo "::error::build-apk.sh: no build/guest-dns/idroid-dns-mac"
 fi
 if [ -f build/guest-installer/idroid-mac-input ]; then
   cp build/guest-installer/idroid-mac-input "$O/assets/daemons-mac/"
 else
-  echo "build-apk.sh: no build/guest-installer/idroid-mac-input"
+  echo "::error::build-apk.sh: no build/guest-installer/idroid-mac-input"
 fi
 if [ -f build/guest-location/idroid-location-mac ]; then
   cp build/guest-location/idroid-location-mac "$O/assets/daemons-mac/idroid-location"
 else
-  echo "build-apk.sh: no build/guest-location/idroid-location-mac"
+  echo "::error::build-apk.sh: no build/guest-location/idroid-location-mac"
 fi
 if [ -d build/guest-installer/share ]; then
   mkdir -p "$O/assets/share"
@@ -232,13 +233,13 @@ KS=build/debug.keystore
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
 # Both names of the SDK's path: Gradle refuses two that differ.
-ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew :app:assembleRelease :app:hostClasses
+ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew :app:assembleRelease :app:hostClasses 2>&1 | tee /tmp/gradle.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^e: |error:|FAILED|What went wrong" -A3 /tmp/gradle.log | head -40 | while IFS= read -r l; do echo "::error::gradle: $l"; done; exit 1; }
 APK=build/gradle/app/outputs/apk/release/app-release.apk
 # Gradle leaves out assets by their names (ignoreAssetsPattern in app/build.gradle.kts), without
 # a word: all that was prepared is in the package.
 unzip -Z1 "$APK" > "$O/packed.txt"
 MISSING="$(cd "$O" && find lib assets -type f ! -name .DS_Store | grep -vxF -f packed.txt || true)"
-[ -z "$MISSING" ] || { echo "build-apk.sh: missing from the package:" $MISSING >&2; exit 1; }
+[ -z "$MISSING" ] || { echo "::error::missing from package: $MISSING" >&2; exit 1; }
 # The SDK's dexdump reads the dex back; Windows ships it as dexdump.exe, which `-x` does not
 # accept, so the leak check below would silently not run there.
 DEXDUMP=
